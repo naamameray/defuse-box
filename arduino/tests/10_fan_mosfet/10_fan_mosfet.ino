@@ -14,7 +14,7 @@
  *
  * תוצאה:   המאוורר מאט בהדרגה, וה-Serial Monitor מראה את המהירות.
  * רשמו:    באיזה מספר הוא נעצר. שמים מספר קצת גבוה ממנו ב-FAN_PWM_MIN
- *          בקובץ capsule/config.h
+ *          בקובץ pet/config.h
  */
 const int FAN_PIN = 6;
 

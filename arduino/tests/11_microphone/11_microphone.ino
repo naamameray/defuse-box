@@ -9,7 +9,7 @@
  *   center = הערך בשקט. צריך להיות בערך 512 (חצי מ-5V)
  *   peak   = הקפיצה הכי גדולה בחצי השנייה האחרונה
  * רשמו:    peak בשקט, peak בדיבור רגיל, ו-peak במחיאת כף.
- *          הסף CLAP_THRESHOLD ב-capsule/config.h צריך להיות
+ *          הסף CLAP_THRESHOLD ב-pet/config.h צריך להיות
  *          באמצע, בין הדיבור למחיאה.
  */
 const int MIC_PIN = A3;

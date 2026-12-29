@@ -21,7 +21,7 @@
  *   display.ino  - LCD, טיימר ומטריצה
  *   sound.ino    - צלילים ברקע (בלי delay)
  *
- * הודעות ל-Serial (9600) לפי docs/protocol.md.
+ * הודעות ל-Serial (9600) לפי docs/protocol_capsule.md.
  * שורות שמתחילות ב-# הן הודעות דיבאג בלבד.
  */
 #include <Wire.h>
