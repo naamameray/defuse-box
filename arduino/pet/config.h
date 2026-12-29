@@ -10,11 +10,11 @@
 // ================== מה כבר מחובר? ==================
 // 0 = הרכיב עוד לא מחובר. הצורך שלו נפתר בלחיצה על הספרה שמופיעה על ה-LCD.
 // 1 = הרכיב מחובר, והצורך נפתר איתו באמת.
-// מתחילות כשהכול 0, ומדליקות רכיב אחד בכל פעם אחרי שבדקתן אותו.
-#define HAS_LIGHT     0   // חיישן אור         A2
-#define HAS_MIC       0   // מיקרופון + LM358   A3
-#define HAS_JOYSTICK  0   // ג'ויסטיק          A0, A1
-#define HAS_PC        0   // מחשב שמריץ את pc/pet_monitor.py (USB או Bluetooth)
+// ככה זה מחובר ועובד אצלנו מ-29.12.2026. רכיב עושה בעיות? מחזירות אותו ל-0, והחיה עדיין שלמה.
+#define HAS_LIGHT     1   // חיישן אור         A2
+#define HAS_MIC       1   // מיקרופון ישיר      A3 (בלי מגבר, ראו README)
+#define HAS_JOYSTICK  1   // ג'ויסטיק          A0, A1
+#define HAS_PC        1   // מחשב שמריץ את pc/pet_monitor.py (USB או Bluetooth)
 #define HAS_RFID      0   // קורא כרטיסים (רק 3.3V!). לא חובה: האכלה עובדת תמיד גם בשלט
 
 // ================== פינים (לפי מפת הפינים ב-README) ==================
@@ -85,12 +85,12 @@ const int           CARE_BONUS          = 500;    // כל טיפול משמח א
 const unsigned long SLEEP_HOLD_MS       = 3000;   // כמה זמן חושך עד שהיא נרדמת
 const uint8_t       LIGHT_DARK_PCT      = 50;     // "חושך" = פחות מחצי מאור החדר
 // מיקרופון: את הסף מודדים בבדיקה 11
-const int           CLAP_THRESHOLD      = 200;    // כמה הערך צריך לקפוץ כדי להיחשב מחיאה
+const int           CLAP_THRESHOLD      = 60;     // כמה הערך צריך לקפוץ כדי להיחשב מחיאה (בשקט: 30-40)
 const unsigned long CLAP_GAP_MS         = 180;    // זמן מינימלי בין שתי מחיאות
 const unsigned long CLAP_END_MS         = 1500;   // שקט כזה = סיימתן למחוא
 const unsigned long MIC_DEAF_MS         = 80;     // כמה להתעלם מהמיקרופון אחרי צליל שלנו
 // ג'ויסטיק: אם הנקודה זזה הפוך, משנים כאן 0 ל-1
-#define JOY_SWAP_XY   0
+#define JOY_SWAP_XY   0   // 0,0,0 נכון כשהפינים של הג'ויסטיק למטה
 #define JOY_INVERT_X  0
 #define JOY_INVERT_Y  0
 const int           JOY_DEADZONE        = 150;    // תזוזה קטנה מזו = מנוחה
@@ -100,7 +100,7 @@ const uint8_t       TREATS_TO_CATCH     = 3;
 const uint8_t       HEAT_NORMAL         = 20;
 const uint8_t       HEAT_START          = 60;     // החום כשהצורך מתחיל
 const uint8_t       HEAT_SAFE           = 40;     // מתחת לזה כבר נעים לה
-const uint8_t       FAN_PWM_MIN         = 120;    // מתחת לזה המאוורר עלול לא להסתובב (0..255)
+const uint8_t       FAN_PWM_MIN         = 120;    // המאוורר נעצר ב-30, אבל כדי להתחיל להסתובב צריך יותר (0..255)
 
 // ================== כרטיס האוכל (רק אם HAS_RFID = 1) ==================
 #define ACCEPT_ANY_CARD 1            // 1 = כל כרטיס הוא אוכל. אחרי שרושמים UID, אפשר לשנות ל-0

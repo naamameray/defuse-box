@@ -5,9 +5,10 @@
  */
 
 int           roomLight     = 512;   // אור החדר, נמדד בתחילת כל משחק
-int           micCenter     = 512;   // הערך של המיקרופון בשקט
 unsigned long lastClapAt    = 0;
 unsigned long lastCardCheck = 0;
+int           micTop        = 0;     // הקפיצה הכי גדולה מאז ההדפסה האחרונה
+unsigned long lastMicPrint  = 0;
 
 #if HAS_RFID
 MFRC522 rfid(PIN_RFID_SS, PIN_RFID_RST);
@@ -37,20 +38,35 @@ bool isDark() {
 }
 
 // ======================= מיקרופון =======================
+// המיקרופון מחובר ישר ל-A3, בלי מגבר
 void micReset() {
-  long sum = 0;
-  for (uint8_t i = 0; i < 32; i++) sum += analogRead(PIN_MIC);
-  micCenter  = sum / 32;
+  micTop     = 0;
   lastClapAt = millis();
 }
 
-// מחזיר true פעם אחת לכל מחיאה
+// מחזיר true פעם אחת לכל מחיאה.
+// מודד את ההפרש בין הדגימה הגבוהה לנמוכה, לכן לא צריך לדעת מה האמצע
 bool clapHeard() {
-  bool loud = false;
-  for (uint8_t i = 0; i < 8; i++) {                  // כמה דגימות, כי מחיאה קצרה מאוד
-    if (abs(analogRead(PIN_MIC) - micCenter) > CLAP_THRESHOLD) loud = true;
+  analogRead(PIN_MIC);                               // קריאה ראשונה לא מדויקת, זורקים
+  int low = 1023, high = 0;
+  for (uint8_t i = 0; i < 24; i++) {
+    int v = analogRead(PIN_MIC);
+    if (v < low)  low  = v;
+    if (v > high) high = v;
   }
-  if (!loud || soundJustPlayed()) return false;      // מתעלמים מהרמקול שלנו
+  int peak = high - low;
+  if (peak > micTop) micTop = peak;
+
+  if (millis() - lastMicPrint >= 500) {              // הדפסה לכיול
+    lastMicPrint = millis();
+    Serial.print(F("# mic peak="));
+    Serial.print(micTop);
+    Serial.print(F("  now="));
+    Serial.println(high);
+    micTop = 0;
+  }
+
+  if (peak <= CLAP_THRESHOLD || soundJustPlayed()) return false;   // מתעלמים מהרמקול שלנו
   if (millis() - lastClapAt < CLAP_GAP_MS) return false;
   lastClapAt = millis();
   return true;

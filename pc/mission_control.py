@@ -145,7 +145,7 @@ class VoiceListener(threading.Thread):
                 answer = self.recognizer.recognize_google(audio, language="en-US", show_all=True)
                 if answer:
                     heard = [a["transcript"] for a in answer.get("alternative", []) if "transcript" in a]
-            except sr.WaitTimeoutError:
+            except (sr.WaitTimeoutError, sr.UnknownValueError):
                 print("Heard nothing")
             except sr.RequestError as error:
                 print(f"No internet for speech recognition: {error}")
