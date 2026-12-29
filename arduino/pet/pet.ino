@@ -22,7 +22,7 @@
  *   display.ino  - LCD, טיימר ופרצופים על המטריצה
  *   sound.ino    - צלילים ברקע (בלי delay)
  *
- * הודעות ל-Serial (9600) לפי docs/protocol.md.
+ * הודעות ל-Serial (38400, המהירות של מודול ה-Bluetooth) לפי docs/protocol.md.
  * שורות שמתחילות ב-# הן הודעות דיבאג בלבד.
  */
 #include <Wire.h>
@@ -138,7 +138,7 @@ uint8_t       cares          = 0;            // בכמה צרכים כבר טי�
 
 // ============================================================
 void setup() {
-  Serial.begin(9600);
+  Serial.begin(38400);   // חייב להיות זהה למהירות של ה-HC-05 ושל pet_monitor.py
 
   lcd.init();
   lcd.backlight();

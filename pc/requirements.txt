@@ -2,3 +2,4 @@ pyserial
 matplotlib
 SpeechRecognition
 PyAudio
+bleak
