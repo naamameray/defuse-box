@@ -11,11 +11,13 @@ pet_monitor.py — המעקב אחרי חיית המחמד
 הפעלה:
   python pet_monitor.py               (מוצא את החיבור לבד)
   python pet_monitor.py --port COM6
+  python pet_monitor.py --ble           (Bluetooth, מחפש את המודול לפי השם HC-05)
   python pet_monitor.py --no-voice    (בלי מיקרופון)
 
 בחלון הגרף, מקש v מאשר את הפקודה הקולית ידנית. גיבוי להצגה!
 """
 import argparse
+import asyncio
 import csv
 import difflib
 import queue
@@ -30,6 +32,8 @@ from serial.tools import list_ports
 BAUD = 9600
 LISTEN_SECONDS = 5       # כמה זמן לחכות שיתחילו לדבר
 MATCH_LEVEL = 0.7        # כמה דומה צריך להיות מה שנשמע (0 עד 1)
+BLE_NAME = "HC-05"       # השם של מודול ה-Bluetooth
+BLE_RETRY_SECONDS = 3    # כמה לחכות לפני שמנסים להתחבר שוב
 
 
 class Pet:
@@ -61,7 +65,12 @@ class Pet:
             self.alive = False
             self.needs = []
             self.status = "Waiting for the egg to hatch"
-        elif name == "MOOD" and value.isdigit() and self.alive:
+        elif name == "MOOD" and value.isdigit():
+            if not self.alive:        # התחברנו באמצע המשחק (קורה ב-Bluetooth)
+                if not self.times:
+                    self.reset()
+                self.alive = True
+                self.status = "ALIVE"
             self.times.append(self.age())
             self.mood.append(int(value))
             self.heat.append(self.last_heat)
@@ -84,6 +93,8 @@ class Pet:
         elif name == "GONE":
             self.finish("YOUR PET LEFT")
         elif name == "VOICE?":
+            if self.alive and "LOVE" not in self.needs:
+                self.needs.append("LOVE")
             return value
         return None
 
@@ -157,17 +168,182 @@ class VoiceListener(threading.Thread):
                 self.send("VOICE_OK" if words_match(wanted, heard) else "VOICE_FAIL")
 
 
-def read_lines(port, lines):
-    """קורא שורות מהארדואינו ברקע ושם אותן בתור."""
-    while True:
-        try:
-            raw = port.readline()
-        except (serial.SerialException, OSError, TypeError):
-            lines.put(None)          # החיבור נותק
+class UsbLink:
+    """חיבור לארדואינו בכבל USB (או בכל יציאת COM)."""
+
+    def __init__(self, name, lines):
+        self.port = serial.Serial(name, BAUD, timeout=1)
+        self.lines = lines
+        print(f"Connected to {self.port.port}")
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            try:
+                raw = self.port.readline()
+            except (serial.SerialException, OSError, TypeError):
+                self.lines.put(None)          # החיבור נותק
+                return
+            line = raw.decode("ascii", errors="ignore").strip()
+            if line:
+                self.lines.put(line)
+
+    def send(self, text):
+        self.port.write((text + "\n").encode("ascii"))
+
+    def close(self):
+        self.port.close()
+
+
+class LineJoiner:
+    """ב-Bluetooth שורה אחת יכולה להגיע בכמה חתיכות. כאן מחברים אותן."""
+
+    def __init__(self):
+        self.buffer = b""
+
+    def add(self, data):
+        self.buffer += bytes(data)
+        *full, self.buffer = self.buffer.split(b"\n")
+        lines = [part.decode("ascii", errors="ignore").strip() for part in full]
+        return [line for line in lines if line]
+
+
+class BleLink:
+    """חיבור לארדואינו דרך מודול Bluetooth מסוג BLE, שאין לו יציאת COM.
+
+    לכל מודול יש "ערוצים" אחרים, אז לא כותבים אותם מראש: מקשיבים לכל ערוץ
+    ששולח נתונים, ועונים בשירות שממנו באמת הגיעו השורות.
+    אם החיבור נופל, מנסים להתחבר שוב לבד.
+    """
+
+    def __init__(self, address, write_uuid, lines):
+        import bleak                          # רק אם באמת משתמשים ב-Bluetooth
+        self.bleak = bleak
+        self.address = address
+        self.write_uuid = write_uuid
+        self.lines = lines
+        self.client = None
+        self.write_char = None
+        self.closing = False
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_until_complete(self._keep_connected())
+
+    async def _keep_connected(self):
+        self.stop = asyncio.Event()
+        while not self.closing:
+            try:
+                await self._session()
+            except Exception as error:        # כל תקלה: מדווחים ומנסים שוב
+                print(f"Bluetooth problem: {error or type(error).__name__}")
+            if not self.closing:
+                await asyncio.sleep(BLE_RETRY_SECONDS)
+
+    async def _find(self):
+        print(f"Looking for {self.address or BLE_NAME}...")
+
+        def is_ours(device, advertisement):
+            if self.address:
+                return device.address.upper() == self.address.upper()
+            name = advertisement.local_name or device.name or ""
+            return name.upper().startswith(BLE_NAME)
+
+        return await self.bleak.BleakScanner.find_device_by_filter(is_ours, timeout=10)
+
+    async def _session(self):
+        device = await self._find()
+        if device is None:
+            print("Not found. Is the module powered, and is no phone or other program connected to it?")
             return
-        line = raw.decode("ascii", errors="ignore").strip()
-        if line:
-            lines.put(line)
+
+        lost = asyncio.Event()
+
+        def on_disconnect(_client):
+            self.loop.call_soon_threadsafe(lost.set)
+
+        async with self.bleak.BleakClient(device, disconnected_callback=on_disconnect) as client:
+            listening = await self._listen(client)
+            if not listening:
+                print("This module has no channel that sends data")
+                return
+            self.client = client
+            print(f"Connected to {device.name} over Bluetooth ({device.address})")
+            waits = [asyncio.create_task(lost.wait()), asyncio.create_task(self.stop.wait())]
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for task in waits:
+                task.cancel()
+            self.client = None
+        if not self.closing:
+            print("Bluetooth connection lost")
+            self.lines.put(None)
+
+    async def _listen(self, client):
+        """נרשם לכל הערוצים ששולחים נתונים, ובוחר לאן לכתוב. מחזיר כמה ערוצים מקשיבים."""
+        self.write_char = None
+        listening = 0
+        for service in client.services:
+            if service.uuid[:8] in ("00001800", "00001801", "0000180a", "0000180f"):
+                continue                      # שירותים כלליים: שם, סוללה וכו'
+            writable = [c for c in service.characteristics
+                        if "write" in c.properties or "write-without-response" in c.properties]
+            for char in service.characteristics:
+                print(f"  {char.uuid}  {', '.join(char.properties)}")
+                if self.write_uuid and char.uuid.lower() == self.write_uuid.lower():
+                    self.write_char = char
+                if "notify" not in char.properties and "indicate" not in char.properties:
+                    continue
+                try:
+                    await client.start_notify(char, self._receiver(char, writable))
+                    listening += 1
+                except Exception as error:
+                    print(f"  could not listen to {char.uuid}: {error}")
+                    continue
+                if self.write_char is None and writable:
+                    self.write_char = self._best_writer(char, writable)
+        return listening
+
+    @staticmethod
+    def _best_writer(char, writable):
+        # ברוב המודולים אותו ערוץ גם שולח וגם מקבל
+        for candidate in writable:
+            if candidate.uuid == char.uuid:
+                return candidate
+        return writable[0]
+
+    def _receiver(self, char, writable):
+        joiner = LineJoiner()
+
+        def on_data(_sender, data):
+            for line in joiner.add(data):
+                self.lines.put(line)
+                # מכאן באמת מדבר הארדואינו, אז לכאן גם עונים
+                if writable and not self.write_uuid:
+                    self.write_char = self._best_writer(char, writable)
+
+        return on_data
+
+    def send(self, text):
+        asyncio.run_coroutine_threadsafe(self._write(text), self.loop)
+
+    async def _write(self, text):
+        if self.client is None or self.write_char is None:
+            print(f"Not connected, could not send {text}")
+            return
+        char = self.write_char
+        try:
+            await self.client.write_gatt_char(char, (text + "\n").encode("ascii"),
+                                              response="write-without-response" not in char.properties)
+        except Exception as error:
+            print(f"Bluetooth could not send {text}: {error}")
+
+    def close(self):
+        self.closing = True
+        self.loop.call_soon_threadsafe(self.stop.set)
+        self.thread.join(timeout=5)           # משחרר את המודול לפני שהתוכנה נסגרת
 
 
 def save_log(pet):
@@ -205,22 +381,25 @@ def draw(ax, pet):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", help="for example COM6")
+    parser.add_argument("--ble", nargs="?", const="", metavar="ADDRESS",
+                        help=f"connect over Bluetooth LE, by the name {BLE_NAME} or by address")
+    parser.add_argument("--write-uuid", help="with --ble: force the channel we write to")
     parser.add_argument("--no-voice", action="store_true")
     args = parser.parse_args()
 
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    port = serial.Serial(args.port or find_port(), BAUD, timeout=1)
-    print(f"Connected to {port.port}")
+    pet = Pet()
+    lines = queue.Queue()
+    if args.ble is not None:
+        link = BleLink(args.ble, args.write_uuid, lines)
+    else:
+        link = UsbLink(args.port or find_port(), lines)
 
     def send(text):
         print(f"-> {text}")
-        port.write((text + "\n").encode("ascii"))
-
-    pet = Pet()
-    lines = queue.Queue()
-    threading.Thread(target=read_lines, args=(port, lines), daemon=True).start()
+        link.send(text)
 
     voice = None
     if not args.no_voice:
@@ -239,7 +418,7 @@ def main():
             line = lines.get()
             if line is None:
                 pet.finish("CONNECTION LOST")
-                break
+                continue
             if not line.startswith(("MOOD:", "HEAT:")):
                 print(line)
             word = pet.handle(line)
@@ -251,7 +430,7 @@ def main():
 
     animation = FuncAnimation(fig, update, interval=250, cache_frame_data=False)  # noqa: F841
     plt.show()
-    port.close()
+    link.close()
 
 
 if __name__ == "__main__":

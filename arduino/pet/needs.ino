@@ -319,6 +319,7 @@ void onNeedDigit(uint8_t digit) {
       typedCode[len + 1] = '\0';
     }
     lcdFocus(NEED_MEDICINE);
+    if (strlen(typedCode) == 4) onCodeConfirm();   // הקוד מלא? בודקים לבד, בלי ⏯
     return;
   }
   if (digit < 1 || digit > NUM_NEEDS) return;
@@ -336,7 +337,7 @@ void onNeedDigit(uint8_t digit) {
 }
 
 void onCodeConfirm() {
-  if (!active[NEED_MEDICINE]) return;
+  if (!active[NEED_MEDICINE] || strlen(typedCode) < 4) return;   // ⏯ מיותר לא נחשב לטעות
   if (strcmp(typedCode, medicineCode) == 0) {
     careFor(NEED_MEDICINE);
   } else {
