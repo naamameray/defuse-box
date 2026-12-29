@@ -175,7 +175,7 @@ void careFor(uint8_t n) {
 
   if (practiceNeed != NEED_NONE) {
     nextNeedAt = millis() + PRACTICE_GAP_MS;
-    soundCared();
+    if (n == NEED_MUSIC) soundDance(); else soundCared();
     return;
   }
 
@@ -187,7 +187,7 @@ void careFor(uint8_t n) {
     soundGrow();
     Serial.println(F("STAGE:KID"));
   } else {
-    soundCared();
+    if (n == NEED_MUSIC) soundDance(); else soundCared();
   }
 }
 
