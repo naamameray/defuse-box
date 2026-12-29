@@ -112,6 +112,7 @@ void soundStop();
 void soundHatch();
 void soundNeed();
 void soundCared();
+void soundDance();
 void soundCatch();
 void soundWrong();
 void soundGrow();
