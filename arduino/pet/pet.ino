@@ -31,6 +31,7 @@
 #include <TM1637Display.h>
 #include <MD_MAX72xx.h>
 #include <Servo.h>
+#include <EEPROM.h>           // זיכרון שנשמר גם אחרי ניתוק מהחשמל
 #define DECODE_NEC            // השלט שלנו משתמש בפרוטוקול NEC בלבד -> קוד קטן יותר
 #include <IRremote.hpp>       // חייב להופיע רק פעם אחת בכל הפרויקט!
 #include "config.h"
@@ -55,6 +56,9 @@ void changeMood(int delta);
 uint8_t moodPercent();
 bool isKid();
 void openDoorForFood();
+void doorBegin();
+void doorMoveTo(uint8_t angle);
+void doorUpdate();
 // needs.ino
 void needsReset();
 bool needActive(uint8_t n);
@@ -125,6 +129,16 @@ TM1637Display     timerDisplay(PIN_TM_CLK, PIN_TM_DIO);
 MD_MAX72XX        matrix(MD_MAX72XX::GENERIC_HW, PIN_MATRIX_CS, 1);
 Servo             doorServo;
 
+// ---------- הדלת ----------
+// הסרוו זז לאט ונכבה כשהוא מגיע, כדי שלא ימשוך הרבה זרם בבת אחת
+const uint8_t       DOOR_STEP_MS   = 15;     // כל כמה זמן זזים מעלה אחת (90 מעלות = 1.35 שניות)
+const unsigned long DOOR_SETTLE_MS = 300;    // כמה לחכות בסוף לפני שמכבים את הסרוו
+const int           DOOR_EEPROM    = 0;      // כאן רשום אם הדלת נשארה פתוחה
+const uint8_t       DOOR_WAS_OPEN  = 1;
+uint8_t       doorAngle      = DOOR_CLOSED;  // איפה הדלת עכשיו
+uint8_t       doorTarget     = DOOR_CLOSED;  // לאן היא צריכה להגיע
+unsigned long doorStepMs     = 0;            // מתי זזה בפעם האחרונה
+
 // ---------- מצב המשחק ----------
 GameState     state          = STATE_EGG;
 unsigned long stateStartMs   = 0;            // מתי נכנסנו למצב הנוכחי
@@ -140,13 +154,14 @@ uint8_t       cares          = 0;            // בכמה צרכים כבר טי�
 // ============================================================
 void setup() {
   Serial.begin(38400);   // חייב להיות זהה למהירות של ה-HC-05 ושל pet_monitor.py
+  Serial.println(F("# boot"));   // מופיע רק כשהארדואינו נדלק או התאפס, ולא אחרי CH
 
   lcd.init();
   lcd.backlight();
   timerDisplay.setBrightness(TIMER_BRIGHTNESS);
   matrix.begin();
   matrix.control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
-  doorServo.attach(PIN_SERVO);
+  doorBegin();
   pinMode(PIN_FAN, OUTPUT);
   sensorsBegin();
   IrReceiver.begin(PIN_IR);   // בלי נורית משוב, כי LED_BUILTIN יושב על D13 של ה-SPI
@@ -158,6 +173,7 @@ void loop() {
   soundUpdate();   // מנגן את התו הבא, אם הגיע הזמן
   handleIr();      // נלחץ כפתור בשלט?
   commsUpdate();   // הגיעה הודעה מהמחשב?
+  doorUpdate();    // הדלת זזה? עוד צעד קטן
 
   switch (state) {
     case STATE_ALIVE: updateAlive(); break;
@@ -227,7 +243,7 @@ void goEgg() {
   stateStartMs = millis();
   soundStop();
   analogWrite(PIN_FAN, 0);
-  doorServo.write(DOOR_CLOSED);
+  doorMoveTo(DOOR_CLOSED);
   doorOpen = false;
 
   lcdLineF(0, F(" ELECTRONIC PET"));
@@ -265,7 +281,7 @@ void growUp() {
   analogWrite(PIN_FAN, 0);
   state        = STATE_GROWN;
   stateStartMs = millis();
-  doorServo.write(DOOR_OPEN);      // יוצאת מהבית לעולם
+  doorMoveTo(DOOR_OPEN);          // יוצאת מהבית לעולם
   soundWin();
   lcdLineF(0, F("I AM GROWN UP!"));
   lcdLineF(1, F("THANK YOU  <3"));
@@ -280,7 +296,7 @@ void leave() {
   analogWrite(PIN_FAN, 0);
   state        = STATE_GONE;
   stateStartMs = millis();
-  doorServo.write(DOOR_OPEN);
+  doorMoveTo(DOOR_OPEN);
   soundBye();
   lcdLineF(0, F("YOUR PET LEFT :("));
   lcdLineF(1, F("PLAY = new egg"));
@@ -298,7 +314,7 @@ void updateAlive() {
   if (state != STATE_ALIVE) return;
 
   if (doorOpen && millis() - doorOpenedMs >= EATING_MS) {
-    doorServo.write(DOOR_CLOSED);      // סיימה לאכול
+    doorMoveTo(DOOR_CLOSED);          // סיימה לאכול
     doorOpen = false;
   }
 
@@ -349,7 +365,54 @@ bool isKid() {
 }
 
 void openDoorForFood() {
-  doorServo.write(DOOR_OPEN);
+  doorMoveTo(DOOR_OPEN);
   doorOpen     = true;
   doorOpenedMs = millis();
+}
+
+// ============================================================
+//  הדלת: תנועה איטית ברקע, בלי delay
+// ============================================================
+// בהדלקה הסרוו נשאר כבוי. הוא יזוז רק אם הדלת נשארה פתוחה לפני שהלוח התאפס
+void doorBegin() {
+  pinMode(PIN_SERVO, OUTPUT);
+  digitalWrite(PIN_SERVO, LOW);
+  if (EEPROM.read(DOOR_EEPROM) == DOOR_WAS_OPEN) doorAngle = doorTarget = DOOR_OPEN;
+}
+
+// רק קובעת לאן להגיע. את התנועה עצמה עושה doorUpdate()
+void doorMoveTo(uint8_t angle) {
+  if (angle == doorTarget) return;       // כבר שם, או כבר בדרך
+  doorTarget = angle;
+  if (angle == DOOR_OPEN) {
+    EEPROM.update(DOOR_EEPROM, DOOR_WAS_OPEN);
+    Serial.println(F("# door opening"));
+  } else {
+    Serial.println(F("# door closing"));
+  }
+  if (!doorServo.attached()) {
+    doorServo.write(doorAngle);          // קודם הזווית הנוכחית, כדי שלא יקפוץ כשהוא נדלק
+    doorServo.attach(PIN_SERVO);
+  }
+  doorStepMs = millis();
+}
+
+void doorUpdate() {
+  if (!doorServo.attached()) return;
+
+  if (doorAngle != doorTarget) {
+    if (millis() - doorStepMs < DOOR_STEP_MS) return;
+    doorStepMs = millis();
+    if (doorAngle < doorTarget) doorAngle++;
+    else                        doorAngle--;
+    doorServo.write(doorAngle);
+    return;
+  }
+
+  // הגיעה. מכבים רק בין שני פולסים, כי פולס חתוך היה מקפיץ את הסרוו
+  if (millis() - doorStepMs >= DOOR_SETTLE_MS && digitalRead(PIN_SERVO) == LOW) {
+    doorServo.detach();
+    if (doorAngle == DOOR_CLOSED) EEPROM.update(DOOR_EEPROM, 0);
+    Serial.println(F("# door done"));
+  }
 }

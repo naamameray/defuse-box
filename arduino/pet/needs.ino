@@ -11,6 +11,9 @@ bool          alreadyHad[NUM_NEEDS];      // מה כבר היה בסיבוב ה�
 bool          latePenaltyDone[NUM_NEEDS];
 unsigned long needStartMs[NUM_NEEDS];     // מתי הוא התחיל
 unsigned long nextNeedAt    = 0;
+// טיפלתן בהכול? הצורך הבא מגיע אחרי הפסקה קצרה, ולא מחכים את כל המרווח
+const unsigned long REST_MS      = 5000;
+const unsigned long DEMO_REST_MS = 4000;
 unsigned long lastDrainMs   = 0;
 unsigned long lastStatusMs  = 0;
 
@@ -23,6 +26,8 @@ int           dotX = 0, dotY = 0;         // משחק: מיקום הנקודה �
 uint8_t       treatRow = 0, treatCol = 0; //       איפה החטיף
 uint8_t       treatsCaught  = 0;
 unsigned long lastDotMs     = 0;
+unsigned long treatSinceMs  = 0;          //       ממתי החטיף במקום הזה
+const unsigned long TREAT_STAY_MS = 6000; //       לא תפסו אותו? הוא קופץ למקום אחר
 char          medicineCode[5];            // תרופה: מה צריך להקליד
 char          typedCode[5];               //        מה הוקלד עד עכשיו
 bool          cooling       = false;      // חום: המאוורר הופעל?
@@ -73,6 +78,9 @@ bool canCoexist(uint8_t a, uint8_t b) {
   // בזמן הקלדת קוד התרופה כל הספרות שייכות לקוד
   if (a == NEED_MEDICINE && needUsesRemote(b)) return false;
   if (b == NEED_MEDICINE && needUsesRemote(a)) return false;
+  // משחק החטיפים צריך את הג'ויסטיק ואת כל המטריצה, ואז אי אפשר גם להרדים אותה
+  if (a == NEED_PLAY && b == NEED_SLEEP) return false;
+  if (b == NEED_PLAY && a == NEED_SLEEP) return false;
   // הדיבור והרעש של המאוורר היו נספרים כמחיאות
   if (HAS_MIC) {
     if (a == NEED_MUSIC && (b == NEED_LOVE || b == NEED_COOL)) return false;
@@ -179,6 +187,11 @@ void careFor(uint8_t n) {
     return;
   }
 
+  if (activeCount() == 0) {
+    unsigned long rest = millis() + (demoMode ? DEMO_REST_MS : REST_MS);
+    if ((long)(nextNeedAt - rest) > 0) nextNeedAt = rest;
+  }
+
   bool wasKid = isKid();
   cares++;
   if (cares >= (demoMode ? DEMO_ADULT_AT : ADULT_AT)) {
@@ -277,17 +290,32 @@ void updatePlay() {
     }
     if (!active[NEED_MEDICINE]) soundCatch();
     newTreat();
+  } else if (millis() - treatSinceMs >= TREAT_STAY_MS) {
+    newTreat();
   }
   matrixShowTreat(row, col, treatRow, treatCol);
 }
 
-// חטיף חדש, לפחות 3 משבצות מהנקודה כדי שיהיה קצת אתגר
+// חטיף חדש, לפחות 3 משבצות מהנקודה כדי שיהיה קצת אתגר.
+// תמיד בשורה ובעמודה אחרות, כדי שלא ניתקע אם שורה במטריצה לא נדלקת
 void newTreat() {
   int col = (dotX + 50) / 100, row = (dotY + 50) / 100;
+  uint8_t oldRow = treatRow, oldCol = treatCol;
   do {
     treatRow = random(8);
     treatCol = random(8);
-  } while (abs(treatRow - row) + abs(treatCol - col) < 3);
+  } while (treatRow == oldRow || treatCol == oldCol || abs(treatRow - row) + abs(treatCol - col) < 3);
+  treatSinceMs = millis();
+  Serial.print(F("# caught "));
+  Serial.print(treatsCaught);
+  Serial.print(F(", dot "));
+  Serial.print(row);
+  Serial.print(',');
+  Serial.print(col);
+  Serial.print(F(" treat "));
+  Serial.print(treatRow);
+  Serial.print(',');
+  Serial.println(treatCol);
 }
 
 // 🥵 חם לה: החום עולה עד שלוחצים 2, ואז המאוורר מקרר
