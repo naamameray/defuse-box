@@ -29,11 +29,12 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 
-BAUD = 9600
+BAUD = 38400             # חייב להיות זהה ל-Serial.begin בקובץ pet.ino
 LISTEN_SECONDS = 5       # כמה זמן לחכות שיתחילו לדבר
 MATCH_LEVEL = 0.7        # כמה דומה צריך להיות מה שנשמע (0 עד 1)
 BLE_NAME = "HC-05"       # השם של מודול ה-Bluetooth
 BLE_RETRY_SECONDS = 3    # כמה לחכות לפני שמנסים להתחבר שוב
+BLE_ANSWER_SECONDS = 2   # כמה לחכות לתגובה של החיה לפני שמנסים ערוץ אחר
 
 
 class Pet:
@@ -224,6 +225,8 @@ class BleLink:
         self.lines = lines
         self.client = None
         self.write_char = None
+        self.writable = []                    # כל הערוצים שאפשר לכתוב אליהם
+        self.answered = None                  # נדלק כשהחיה מגיבה למה ששלחנו
         self.closing = False
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -235,6 +238,7 @@ class BleLink:
 
     async def _keep_connected(self):
         self.stop = asyncio.Event()
+        self.answered = asyncio.Event()
         while not self.closing:
             try:
                 await self._session()
@@ -304,6 +308,7 @@ class BleLink:
                     continue
                 if self.write_char is None and writable:
                     self.write_char = self._best_writer(char, writable)
+                    self.writable = writable
         return listening
 
     @staticmethod
@@ -320,9 +325,12 @@ class BleLink:
         def on_data(_sender, data):
             for line in joiner.add(data):
                 self.lines.put(line)
+                if line.startswith(("CARED:", "VOICE?:")):
+                    self.loop.call_soon_threadsafe(self.answered.set)
                 # מכאן באמת מדבר הארדואינו, אז לכאן גם עונים
-                if writable and not self.write_uuid:
+                if writable and not self.write_uuid and self.writable is not writable:
                     self.write_char = self._best_writer(char, writable)
+                    self.writable = writable
 
         return on_data
 
@@ -333,12 +341,28 @@ class BleLink:
         if self.client is None or self.write_char is None:
             print(f"Not connected, could not send {text}")
             return
-        char = self.write_char
-        try:
-            await self.client.write_gatt_char(char, (text + "\n").encode("ascii"),
-                                              response="write-without-response" not in char.properties)
-        except Exception as error:
-            print(f"Bluetooth could not send {text}: {error}")
+        # קודם הערוץ הרגיל. אם החיה לא הגיבה, מנסים את האחרים, וזוכרים מי עבד
+        options = [self.write_char]
+        if not self.write_uuid:
+            options += [c for c in self.writable if c is not self.write_char]
+        for char in options:
+            self.answered.clear()
+            try:
+                await self.client.write_gatt_char(char, (text + "\n").encode("ascii"),
+                                                  response="write" in char.properties)
+                await asyncio.wait_for(self.answered.wait(), BLE_ANSWER_SECONDS)
+            except asyncio.TimeoutError:
+                print(f"No reaction through {char.uuid[:8]}")
+                continue
+            except Exception as error:
+                print(f"Bluetooth could not send {text}: {error or type(error).__name__}")
+                if self.client is None:
+                    return
+                continue
+            if char is not self.write_char:
+                print(f"{char.uuid[:8]} works, using it from now on")
+                self.write_char = char
+            return
 
     def close(self):
         self.closing = True
