@@ -80,10 +80,22 @@ void timerShowAge(unsigned long ms, bool colonOn) {
 
 // ======================= מטריצה 8x8 =======================
 // כל ציור הוא 8 בתים, בית לכל שורה. הביט השמאלי (0x80) = העמודה השמאלית.
-uint8_t matrixNow[8];   // מה מצויר עכשיו
+uint8_t       matrixNow[8];           // מה מצויר עכשיו
+unsigned long matrixRefreshMs = 0;
 
 void matrixDraw(const uint8_t rows[8]) {
-  if (memcmp(rows, matrixNow, 8) == 0) return;
+  // פעם בשנייה שולחים הכול מחדש, גם את ההגדרות. הפרעה חשמלית (מאוורר, סרוו)
+  // יכולה לשבש את השבב של המטריצה, ובלי זה היא הייתה נשארת חשוכה או חלקית
+  bool refresh = millis() - matrixRefreshMs >= 1000;
+  if (!refresh && memcmp(rows, matrixNow, 8) == 0) return;
+  if (refresh) {
+    matrixRefreshMs = millis();
+    matrix.control(MD_MAX72XX::TEST, MD_MAX72XX::OFF);
+    matrix.control(MD_MAX72XX::DECODE, MD_MAX72XX::OFF);
+    matrix.control(MD_MAX72XX::SCANLIMIT, 7);          // כל 8 השורות
+    matrix.control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
+    matrix.control(MD_MAX72XX::SHUTDOWN, MD_MAX72XX::OFF);
+  }
   memcpy(matrixNow, rows, 8);
   matrix.control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   for (uint8_t r = 0; r < 8; r++) {
